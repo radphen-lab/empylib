@@ -601,7 +601,7 @@ def sample_uvvis(sample: str = None,
                  tags: _Optional[_List[str]] = None,
                  aliases: _Optional[_Dict[str, _List[str]]] = None,
                  exts: _Tuple[str, ...] = (".txt", ".asc"),
-                 ref_standard: str = "spectralon") -> _pd.DataFrame:
+                 ref_standard: _Optional[str] = "spectralon") -> _pd.DataFrame:
     """
     Aggregate UV-Vis measurements for a given sample into a single DataFrame.
     Applies reflectance correction using a standard reference spectrum
@@ -647,8 +647,11 @@ def sample_uvvis(sample: str = None,
         Defaults to (".txt", ".asc").
 
     ref_standard : str, optional
-        _Path to the reference standard spectrum CSV file.
-        Default is "spectralon.csv"
+        Name or path of the CSV for the standard used as the 100% baseline.
+        Defaults to "spectralon". Use None to skip the correction.
+        The CSV must have columns ``wavelength (um)`` and ``Rtot``. Wavelengths
+        must increase strictly in the range (0, 100] µm, and reflectance must
+        be given as fractions in [0, 1]. Lines beginning with ``#`` are allowed.
 
     Returns
     -------
@@ -664,6 +667,10 @@ def sample_uvvis(sample: str = None,
     
     - If exactly two of (tot, dif, spec) are present in a family, the third is
       computed using tot = dif + spec. If all three exist, nothing is computed.
+
+    - Reflectance channels are multiplied by the standard's reflectance at
+      the nearest tabulated wavelength, including the endpoints outside the
+      standard's wavelength range.
     """
     # Default to finding all samples if none specified
     if tags is None:
@@ -801,7 +808,7 @@ def sample_uvvis(sample: str = None,
             
 #     return style, label
 
-def _correct_reflectance(out: _pd.DataFrame, ref_standard: str) -> None:
+def _correct_reflectance(out: _pd.DataFrame, ref_standard: str) -> _pd.DataFrame:
     # _Path relative to the empylib package
     ref_standard += "" if ref_standard.endswith(".csv") else ".csv"
 
@@ -809,26 +816,35 @@ def _correct_reflectance(out: _pd.DataFrame, ref_standard: str) -> None:
     if not ref_path.is_file():
         raise FileNotFoundError(f"Reflectance standard not found: {ref_path}")
 
-    ref = _pd.read_csv(ref_path)
-    # Expect first column = wavelength (µm or nm), second = reflectance fraction (0–1)
-    ref.columns = [c.strip().lower() for c in ref.columns]
-    wl_col = ref.columns[0]
-    R_col = ref.columns[1]
-    ref = ref.rename(columns={wl_col: "wavelength", R_col: "Rstd"})
-    ref = ref.set_index("wavelength")
+    format_error = (
+        f"Invalid reflectance standard CSV: {ref_path}. Expected the header "
+        "'wavelength (um),Rtot' and numeric rows with strictly increasing "
+        "wavelengths in µm (0 < wavelength <= 100) and reflectance fractions in [0, 1]."
+    )
+    try:
+        ref = _pd.read_csv(ref_path, comment="#", dtype=float)
+    except ValueError as error:
+        raise ValueError(format_error) from error
+
+    if (
+        set(ref.columns) != {"wavelength (um)", "Rtot"}
+        or ref.empty
+        or not isinstance(ref.index, _pd.RangeIndex)
+        or not ref["wavelength (um)"].between(0, 100, inclusive="right").all()
+        or not (ref["wavelength (um)"].diff().iloc[1:] > 0).all()
+        or not ref["Rtot"].between(0, 1).all()
+    ):
+        raise ValueError(format_error)
 
     # Match wavelength units: if measurement index ~hundreds, assume nm → convert to µm
     if out.index.max() > 100:  # e.g., 200–2500 nm
         out.index = out.index / 1000.0
 
-    # Interpolate standard to same wavelength grid
-    Rstd = ref["Rstd"].reindex(out.index, method=None)
-    if Rstd.isna().any():
-        Rstd = ref["Rstd"].interpolate(method="index").reindex(out.index, method="nearest", fill_value=None)
+    Rstd = ref.set_index("wavelength (um)")["Rtot"].reindex(out.index, method="nearest")
 
-    # Apply correction only to reflectance columns
+    # The instrument reports sample reflectance relative to the standard.
     for col in out.columns:
         if col.startswith("R"):
-            out[col] = out[col] / Rstd.values
+            out[col] = out[col] * Rstd.to_numpy()
 
     return out

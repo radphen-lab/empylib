@@ -1,5 +1,6 @@
 import numpy as _np
 from typing import Union as _Union, Optional as _Optional, Callable as _Callable
+from typing import Any as _Any, TypeVar as _TypeVar
 from inspect import Signature as _Signature
 from scipy.interpolate import CubicSpline as _CubicSpline
 from typing import Tuple as _Tuple, Dict as _Dict
@@ -779,9 +780,13 @@ def _effective_host(
     return emt_brugg_fn(fv, N_particle_eff, N_host)
 
 # decorator to hide function signature
-def _hide_signature(func):
+_Function = _TypeVar('_Function', bound=_Callable[..., _Any])
+
+
+def _hide_signature(func: _Function) -> _Function:
+    """Hide the runtime signature while preserving the callable's static type."""
     try:
-        func.__signature__ = _Signature()
+        setattr(func, '__signature__', _Signature())
     except Exception:
         pass
     return func
